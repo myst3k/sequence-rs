@@ -1,0 +1,73 @@
+# Runs on the Forgejo pull mirror (git.wickedpath.com/myst3k/sequence-rs); GitHub stays the primary.
+name: CI
+
+on:
+  # The mirror copies branches, not pull requests, so every branch push is checked.
+  push:
+  schedule:
+    # Weekly: catch Sequence spec changes even without a push.
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: sequence-rs-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # The runner mounts its cargo cache into every job at /data/cargo-cache.
+    env:
+      RUSTUP_HOME: /data/cargo-cache/sequence-rs/rustup
+      CARGO_HOME: /data/cargo-cache/sequence-rs/cargo-home
+      CARGO_TARGET_DIR: /data/cargo-cache/sequence-rs/target
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain
+        run: .forgejo/rust.sh rustfmt,clippy
+      - run: cargo fmt --all --check
+      # unwrap_used/expect_used are warnings locally; -D warnings fails CI on them.
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --all-features
+      - run: cargo test --workspace
+      - run: cargo doc --workspace --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  spec-drift:
+    # After check, so the two never write the shared target dir at once; alone on the weekly run.
+    needs: check
+    if: always() && needs.check.result != 'failure' && needs.check.result != 'cancelled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTUP_HOME: /data/cargo-cache/sequence-rs/rustup
+      CARGO_HOME: /data/cargo-cache/sequence-rs/cargo-home
+      CARGO_TARGET_DIR: /data/cargo-cache/sequence-rs/target
+      YQ_VERSION: v4.54.3
+      YQ_SHA256: 129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust toolchain
+        run: .forgejo/rust.sh
+      # fetch_openapi.py converts the spec to JSON with yq.
+      - name: yq, if not cached
+        run: |
+          yq_dir="/data/cargo-cache/sequence-rs/yq-$YQ_VERSION"
+          if [ ! -x "$yq_dir/yq" ]; then
+            curl -sSfLo /tmp/yq "https://github.com/mikefarah/yq/releases/download/$YQ_VERSION/yq_linux_amd64"
+            echo "$YQ_SHA256  /tmp/yq" | sha256sum -c -
+            mkdir -p "$yq_dir" && install -m 755 /tmp/yq "$yq_dir/yq"
+          fi
+          echo "$yq_dir" >> "$GITHUB_PATH"
+      - name: Fetch the live spec
+        run: python3 scripts/fetch_openapi.py
+      - run: cargo test --all-features --test spec_conformance
+        env:
+          SEQUENCE_SPEC_REQUIRED: "1"
