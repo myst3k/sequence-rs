@@ -168,10 +168,16 @@ pub struct RuleActionBase<N = AccountNode> {
     /// Actions sharing a `group_index` run as a unit and share one `limit`.
     pub group_index: i32,
     /// Transfer up to the available balance instead of failing on shortfall.
+    /// Optional in create/update bodies (defaults to `false`).
+    #[serde(default)]
     pub up_to_enabled: bool,
-    /// Send as a direct deposit (ACH classified as payroll).
+    /// Send as a direct deposit (ACH classified as payroll). Optional in
+    /// create/update bodies.
+    #[serde(default)]
     pub is_direct_deposit: bool,
+    #[serde(default)]
     pub limit: Option<TransferCap>,
+    #[serde(default)]
     pub ach_description: Option<String>,
 }
 
