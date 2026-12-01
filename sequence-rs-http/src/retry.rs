@@ -1,7 +1,7 @@
 //! Client-side throttling and retry policy. These live in the HTTP crate so
 //! `ReqwestClient` can apply them without depending on the root crate.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The server's per-key rate limit: 100 requests/minute.
@@ -23,8 +23,8 @@ impl Default for RateLimit {
     }
 }
 
-/// Controls how transient failures (`429`, `502/503/504`, `500` on idempotent
-/// requests, and network timeouts/connect errors) are retried.
+/// How transient failures are retried. Which failures count as transient
+/// depends on the request's [`crate::RetryClass`].
 #[derive(Debug, Clone, Copy)]
 pub struct RetryPolicy {
     /// Total attempts including the first (so `3` = 1 try + 2 retries).
@@ -67,7 +67,7 @@ impl RetryPolicy {
 
     /// Backoff before the next attempt (`attempt` is 1-based). A `429`'s
     /// `retry_after` (seconds) wins when `respect_retry_after` is set.
-    pub(crate) fn backoff(&self, attempt: u32, retry_after: Option<u64>) -> Duration {
+    pub fn backoff(&self, attempt: u32, retry_after: Option<u64>) -> Duration {
         let exp = self.initial_backoff.as_millis() as f64
             * self.multiplier.powi(attempt.saturating_sub(1) as i32);
         let capped = (exp as u64).min(self.max_backoff.as_millis() as u64);
@@ -117,7 +117,8 @@ impl Throttle {
     /// Reserve a token as of `now`, returning the wait before firing (`None` =
     /// now). Sync so the token math is testable with a controlled clock.
     fn reserve(&self, now: Instant) -> Option<Duration> {
-        let mut s = self.state.lock().unwrap();
+        // The guarded math can't panic, so a poisoned lock still holds valid state.
+        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let elapsed = now.saturating_duration_since(s.last).as_secs_f64();
         s.tokens = (s.tokens + elapsed * self.refill_per_sec).min(self.capacity);
         s.last = now;

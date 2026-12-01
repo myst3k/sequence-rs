@@ -1,5 +1,8 @@
-//! Roundtrip tests over the spec's example payloads — proof that the
+//! Roundtrip tests over the spec's example payloads: proof that the
 //! discriminated unions deserialize and re-serialize to the same wire shape.
+
+// clippy's allow-*-in-tests covers #[test] fns, not the shared helpers here.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use sequence_rs_model::account::AccountType;
 use sequence_rs_model::rule::*;
@@ -193,10 +196,8 @@ fn transfer_with_account_refs() {
 
 fn transfer_req(amount: i64, description: Option<&str>) -> CreateTransferRequest {
     CreateTransferRequest {
-        source_account_id: "a".into(),
-        destination_account_id: "b".into(),
-        amount_in_cents: amount,
         description: description.map(str::to_string),
+        ..CreateTransferRequest::new("a", "b", amount)
     }
 }
 
