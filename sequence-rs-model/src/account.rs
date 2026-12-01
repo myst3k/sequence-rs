@@ -21,9 +21,13 @@ pub struct AccountSummary {
     /// Whether this account can send money, in rules and `POST /transfers`.
     pub can_be_source: bool,
     /// Whether this account can receive money, in rules and `POST /transfers`.
-    pub can_be_destination: bool,
+    /// `None` when the response omits it (older shape).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_be_destination: Option<bool>,
     /// A recipient paid once from the app without being saved to the map.
-    /// Transfers and rules using it fail with `ONE_TIME_RECIPIENT`.
+    /// Transfers and rules using it fail with `ONE_TIME_RECIPIENT`. Absent
+    /// in older responses, which means `false`.
+    #[serde(default)]
     pub one_time_recipient: bool,
     /// On a pod, the card or loan it pays; on that card or loan, the pod
     /// holding money for it. The detail fields of [`LinkedAccount`] are only
@@ -51,8 +55,12 @@ pub struct Account {
 }
 
 /// The other side of a pod / card-or-loan pair. Still present after that side
-/// is deleted. `routing_number`, `bank_account_number`, `balance` and
-/// `savings_target_in_cents` are only sent on the account detail endpoints.
+/// is deleted.
+///
+/// Only `id`, `name` and `type` are guaranteed: the spec's examples send a
+/// slim object, so everything else is optional here. `routing_number`,
+/// `bank_account_number`, `balance` and `savings_target_in_cents` only come
+/// with the account detail endpoints.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkedAccount {
@@ -60,15 +68,25 @@ pub struct LinkedAccount {
     pub name: String,
     #[serde(rename = "type")]
     pub account_type: AccountType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_account_type: Option<ExternalAccountType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub beneficiary_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub institution_name: Option<String>,
-    pub can_be_source: bool,
-    pub can_be_destination: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_be_source: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_be_destination: Option<bool>,
+    #[serde(default)]
     pub one_time_recipient: bool,
-    pub created_at: Timestamp,
-    pub updated_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_number: Option<String>,
@@ -231,10 +249,17 @@ impl CreateAccountRequest {
         if self.name.trim().is_empty() {
             return Err(ModelError::Validation("name must not be empty".into()));
         }
-        if self.savings_target_in_cents.is_some_and(|c| c < 0) {
-            return Err(ModelError::Validation(
-                "savings_target_in_cents must be >= 0".into(),
-            ));
+        if let Some(target) = self.savings_target_in_cents {
+            if self.account_type != CreateAccountType::Pod {
+                return Err(ModelError::Validation(
+                    "savings_target_in_cents is only allowed for pods".into(),
+                ));
+            }
+            if target < 0 {
+                return Err(ModelError::Validation(
+                    "savings_target_in_cents must be >= 0".into(),
+                ));
+            }
         }
         Ok(())
     }

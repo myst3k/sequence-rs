@@ -37,7 +37,7 @@ async fn list_accounts_parses_summaries() {
     let a = &page.items[0];
     assert_eq!(a.id, ACCOUNT_ID);
     assert_eq!(a.account_type, AccountType::Pod);
-    assert!(a.can_be_destination);
+    assert_eq!(a.can_be_destination, Some(true));
     assert!(!a.one_time_recipient);
     assert_eq!(
         a.created_at,

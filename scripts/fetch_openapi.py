@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
-"""Fetch the Sequence OpenAPI spec into docs/openapi.yaml (gitignored).
+"""Fetch the Sequence OpenAPI spec into docs/openapi.yaml and docs/openapi.json.
 
-The spec is Sequence's, not ours, so it isn't committed. Run this once for
-local dev. Override the source with an arg or SEQUENCE_OPENAPI_URL.
+Both are gitignored: the spec is Sequence's, not ours. The JSON copy (made with
+`yq`) feeds `tests/spec_conformance.rs`. Override the source with an arg or
+SEQUENCE_OPENAPI_URL.
 
     python3 scripts/fetch_openapi.py [url]
 """
 
 import os
+import shutil
+import subprocess
 import sys
 import urllib.request
 from pathlib import Path
 
 # The spec the Scalar docs at app.getsequence.io/api/platform load.
-# Override via arg or SEQUENCE_OPENAPI_URL.
 DEFAULT_URL = "https://app.getsequence.io/api/platform/v1/openapi"
-DEST = Path(__file__).resolve().parent.parent / "docs" / "openapi.yaml"
+DOCS = Path(__file__).resolve().parent.parent / "docs"
+YAML = DOCS / "openapi.yaml"
+JSON = DOCS / "openapi.json"
 
 
 def main() -> int:
@@ -28,13 +32,24 @@ def main() -> int:
     try:
         with urllib.request.urlopen(req) as resp:
             data = resp.read()
-    except Exception as e:  # noqa: BLE001 — quick-and-dirty dev script
+    except Exception as e:  # noqa: BLE001
         print(f"error: {e}", file=sys.stderr)
         return 1
 
-    DEST.parent.mkdir(parents=True, exist_ok=True)
-    DEST.write_bytes(data)
-    print(f"wrote {len(data)} bytes to {DEST}")
+    DOCS.mkdir(parents=True, exist_ok=True)
+    YAML.write_bytes(data)
+    print(f"wrote {len(data)} bytes to {YAML}")
+
+    yq = shutil.which("yq")
+    if yq is None:
+        print("yq not found: skipped openapi.json (needed by tests/spec_conformance.rs)", file=sys.stderr)
+        return 0
+    converted = subprocess.run([yq, "-o=json", str(YAML)], capture_output=True, check=False)
+    if converted.returncode != 0:
+        print(f"yq failed: {converted.stderr.decode().strip()}", file=sys.stderr)
+        return 1
+    JSON.write_bytes(converted.stdout)
+    print(f"wrote {len(converted.stdout)} bytes to {JSON}")
     return 0
 
 
