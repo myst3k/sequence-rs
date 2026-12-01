@@ -1,117 +1,108 @@
 mod helpers;
 
-use futures::TryStreamExt;
-use helpers::{client, envelope};
-use sequence_rs::model::account::AccountType;
+use helpers::*;
+use sequence_rs::jiff::Timestamp;
+use sequence_rs::jiff::civil::date;
+use sequence_rs::model::account::{
+    AccountState, AccountType, BeneficiaryType, CreateAccountRequest, CreateAccountType,
+    DateAttribution,
+};
+use sequence_rs::model::common::RuleExecutionListMode;
+use sequence_rs::model::transfer::TransferStatusFilter;
 use sequence_rs::prelude::*;
-use sequence_rs::{Config, Credentials, ListAccountsParams, Sequence};
 use serde_json::json;
-use wiremock::matchers::{header, method, path, query_param};
+use wiremock::matchers::{body_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn accounts_page(items: serde_json::Value, page: i64, page_size: i64) -> serde_json::Value {
-    envelope(json!({ "items": items, "pagination": { "page": page, "pageSize": page_size } }))
-}
-
-fn one_account(id: &str) -> serde_json::Value {
-    json!({
-        "id": id, "name": "Emergency Fund", "type": "POD",
-        "description": null, "externalAccountType": null, "beneficiaryName": "John Smith",
-        "institutionName": null, "canBeSource": true, "deletedAt": null,
-        "createdAt": "2024-02-01T09:00:00Z", "updatedAt": "2024-03-10T14:30:00Z"
-    })
-}
-
 #[tokio::test]
-async fn list_accounts_happy_path() {
+async fn list_accounts_parses_summaries() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/accounts"))
         .and(header("authorization", "Bearer seq_test_key"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(accounts_page(
-            json!([one_account("c2cb3499-2491-4185-a6f5-1a3d281b875a")]),
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(
+            json!([account_summary(ACCOUNT_ID)]),
             1,
             10,
+            false,
         )))
         .expect(1)
         .mount(&server)
         .await;
 
-    let client = client(&server.uri());
-    let page = client
+    let page = client(&server.uri())
         .accounts(&ListAccountsParams::default())
         .await
         .unwrap();
-    assert_eq!(page.items.len(), 1);
-    assert_eq!(page.items[0].name, "Emergency Fund");
-    assert!(matches!(page.items[0].account_type, AccountType::Pod));
+    let a = &page.items[0];
+    assert_eq!(a.id, ACCOUNT_ID);
+    assert_eq!(a.account_type, AccountType::Pod);
+    assert!(a.can_be_destination);
+    assert!(!a.one_time_recipient);
+    assert_eq!(
+        a.created_at,
+        "2024-02-01T09:00:00Z".parse::<Timestamp>().unwrap()
+    );
 }
 
 #[tokio::test]
-async fn list_accounts_sends_filter_query_params() {
+async fn list_accounts_sends_filters() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/accounts"))
         .and(query_param("type", "POD"))
         .and(query_param("state", "ALL"))
         .and(query_param("pageSize", "50"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(accounts_page(json!([]), 1, 50)))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(json!([]), 1, 50, false)))
         .expect(1)
         .mount(&server)
         .await;
 
-    let client = client(&server.uri());
     let params = ListAccountsParams {
         account_type: Some(AccountType::Pod),
-        state: Some(sequence_rs::model::account::AccountState::All),
+        state: Some(AccountState::All),
         page_size: Some(50),
         ..Default::default()
     };
-    client.accounts(&params).await.unwrap();
+    client(&server.uri()).accounts(&params).await.unwrap();
 }
 
 #[tokio::test]
-async fn get_single_account_returns_full_shape() {
+async fn get_account_returns_full_shape_with_linked_account() {
     let server = MockServer::start().await;
-    let mut full = one_account("c2cb3499-2491-4185-a6f5-1a3d281b875a");
-    full["routingNumber"] = json!("011401533");
-    full["bankAccountNumber"] = json!("1111222233334892");
-    full["savingsTargetInCents"] = json!(500000);
-    full["balance"] = json!({
-        "balanceInCents": 250000, "availableBalanceInCents": 250000,
-        "lastStatementBalanceInCents": null, "lastStatementDate": null,
-        "nextPaymentMinimumInCents": null, "nextPaymentDueDate": null,
-        "balanceLastUpdatedAt": "2024-03-10T14:30:00Z", "error": null,
-        "interestRatePercentage": null, "originalLoanAmountInCents": null
-    });
+    let mut body = account(ACCOUNT_ID);
+    body["linkedAccount"] = account("aaaa1111-0000-0000-0000-000000000000");
+    body["linkedAccount"]["type"] = json!("EXTERNAL_ACCOUNT");
+    body["linkedAccount"]["externalAccountType"] = json!("LIABILITY");
     Mock::given(method("GET"))
-        .and(path("/accounts/c2cb3499-2491-4185-a6f5-1a3d281b875a"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(envelope(full)))
+        .and(path(format!("/accounts/{ACCOUNT_ID}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(envelope(body)))
         .mount(&server)
         .await;
 
-    let client = client(&server.uri());
-    let account = client
-        .account(&"c2cb3499-2491-4185-a6f5-1a3d281b875a".to_string())
+    let account = client(&server.uri())
+        .account(&ACCOUNT_ID.into())
         .await
         .unwrap();
     assert_eq!(account.summary.name, "Emergency Fund");
-    assert_eq!(account.routing_number.as_deref(), Some("011401533"));
     assert_eq!(account.savings_target_in_cents, Some(500000));
-    assert_eq!(account.balance.unwrap().balance_in_cents, Some(250000));
+    let balance = account.balance.unwrap();
+    assert_eq!(balance.hold_in_cents, Some(10000));
+    assert_eq!(balance.last_statement_date, Some(date(2024, 3, 1)));
+    let linked = account.summary.linked_account.unwrap();
+    assert_eq!(linked.account_type, AccountType::ExternalAccount);
+    assert_eq!(linked.balance.unwrap().balance_in_cents, Some(250000));
 }
 
 #[tokio::test]
 async fn path_segments_are_percent_encoded() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(envelope(one_account("x"))))
+        .respond_with(ResponseTemplate::new(200).set_body_json(envelope(account("x"))))
         .mount(&server)
         .await;
 
-    let client = client(&server.uri());
-    let _ = client.account(&"a b/c".to_string()).await;
-
+    let _ = client(&server.uri()).account(&"a b/c".into()).await;
     let req = &server.received_requests().await.unwrap()[0];
     assert_eq!(req.url.path(), "/accounts/a%20b%2Fc");
 }
@@ -122,20 +113,14 @@ async fn called_reason_header_is_sent() {
     Mock::given(method("GET"))
         .and(path("/accounts"))
         .and(header("x-called-reason", "test/agent"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(accounts_page(json!([]), 1, 10)))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(json!([]), 1, 10, false)))
         .expect(1)
         .mount(&server)
         .await;
 
-    let client = Sequence::with_config(
-        Credentials::new("seq_test_key"),
-        Config {
-            api_base_url: format!("{}/", server.uri()),
-            rate_limit: None,
-            called_reason: Some("test/agent".to_string()),
-            ..Default::default()
-        },
-    );
+    let mut cfg = config(&server.uri(), RetryPolicy::none(), None);
+    cfg.called_reason = Some("test/agent".into());
+    let client = Sequence::with_config(Credentials::new(TEST_KEY), cfg).unwrap();
     client
         .accounts(&ListAccountsParams::default())
         .await
@@ -143,71 +128,222 @@ async fn called_reason_header_is_sent() {
 }
 
 #[tokio::test]
-async fn accounts_stream_stops_on_short_page() {
+async fn balance_history_sends_window_and_parses_snapshots() {
     let server = MockServer::start().await;
-    // Page 1: a full page (pageSize=2) → the stream must request page 2.
     Mock::given(method("GET"))
-        .and(path("/accounts"))
-        .and(query_param("page", "1"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(accounts_page(
-            json!([one_account("a1"), one_account("a2")]),
-            1,
-            2,
-        )))
-        .expect(1)
-        .mount(&server)
-        .await;
-    // Page 2: a short page (1 < 2) → terminator; no page 3 is requested.
-    Mock::given(method("GET"))
-        .and(path("/accounts"))
-        .and(query_param("page", "2"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(accounts_page(
-            json!([one_account("a3")]),
-            2,
-            2,
-        )))
+        .and(path(format!("/accounts/{ACCOUNT_ID}/history")))
+        .and(query_param("from", "2026-05-01T00:00:00Z"))
+        .and(query_param("to", "2026-05-03T00:00:00Z"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(envelope(json!({
+            "balances": [
+                { "date": "2026-05-01", "dateAttribution": "BANK_DATE", "balance": balance(), "error": null },
+                { "date": "2026-05-02", "dateAttribution": "BANK_DATE", "balance": null,
+                  "error": { "code": "BALANCE_SNAPSHOT_MISSING", "message": "No snapshot recorded" } }
+            ]
+        }))))
         .expect(1)
         .mount(&server)
         .await;
 
+    let params = BalanceHistoryParams {
+        from: Some("2026-05-01T00:00:00Z".parse().unwrap()),
+        to: Some("2026-05-03T00:00:00Z".parse().unwrap()),
+    };
+    let history = client(&server.uri())
+        .account_balance_history(&ACCOUNT_ID.into(), &params)
+        .await
+        .unwrap();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].date, date(2026, 5, 1));
+    assert_eq!(history[0].date_attribution, DateAttribution::BankDate);
+    assert!(history[1].balance.is_none());
+    assert!(history[1].error.is_some());
+}
+
+#[tokio::test]
+async fn create_account_posts_body_without_idempotency_key() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/accounts"))
+        .and(body_json(json!({
+            "type": "POD", "name": "Taxes", "icon": "🧾", "savingsTargetInCents": 100000
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(envelope(account(ACCOUNT_ID))))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut req = CreateAccountRequest::new(CreateAccountType::Pod, "Taxes");
+    req.icon = Some("🧾".into());
+    req.savings_target_in_cents = Some(100000);
+    let created = client(&server.uri()).create_account(&req).await.unwrap();
+    assert_eq!(created.summary.id, ACCOUNT_ID);
+
+    let reqs = server.received_requests().await.unwrap();
+    assert!(reqs[0].headers.get("idempotency-key").is_none());
+}
+
+#[tokio::test]
+async fn create_account_validates_before_sending() {
+    let server = MockServer::start().await;
+    let req = CreateAccountRequest::new(CreateAccountType::Pod, "  ");
+    let err = client(&server.uri())
+        .create_account(&req)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ClientError::Model(_)), "{err:?}");
+    assert_eq!(request_count(&server).await, 0);
+}
+
+#[tokio::test]
+async fn beneficiaries_list_and_stream() {
+    let server = MockServer::start().await;
+    let b = |id: &str, kind: &str| json!({ "id": id, "name": "Acme LLC", "beneficiaryType": kind });
+    Mock::given(method("GET"))
+        .and(path("/beneficiaries"))
+        .and(query_param("page", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(
+            json!([b("b1", "INDIVIDUAL"), b("b2", "BUSINESS")]),
+            1,
+            2,
+            true,
+        )))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/beneficiaries"))
+        .and(query_param("page", "2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(
+            json!([b("b3", "BUSINESS")]),
+            2,
+            2,
+            false,
+        )))
+        .mount(&server)
+        .await;
+
     let client = client(&server.uri());
-    let params = ListAccountsParams {
+    let first = client
+        .beneficiaries(&ListBeneficiariesParams {
+            page: Some(1),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(first.items[1].beneficiary_type, BeneficiaryType::Business);
+
+    let params = ListBeneficiariesParams {
         page_size: Some(2),
         ..Default::default()
     };
     let all: Vec<_> = client
-        .accounts_stream(&params)
-        .try_collect::<Vec<_>>()
+        .beneficiaries_stream(&params)
+        .try_collect()
         .await
         .unwrap();
     assert_eq!(all.len(), 3);
-    // Exactly two requests (page 1 + page 2), proving the terminator fired.
-    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn account_transfers_sends_current_param_names() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("/accounts/{ACCOUNT_ID}/transfers")))
+        .and(query_param("accountRole", "source"))
+        .and(query_param("status", "ON_HOLD"))
+        .and(query_param("executionMode", "ALL"))
+        .and(query_param("ruleExecutionId", EXECUTION_ID))
+        .and(query_param("from", "2026-01-01T00:00:00Z"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(
+            json!([transfer(TRANSFER_ID, "ON_HOLD")]),
+            1,
+            10,
+            false,
+        )))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let params = ListAccountTransfersParams {
+        account_role: Some(AccountRole::Source),
+        status: Some(TransferStatusFilter::OnHold),
+        execution_mode: Some(RuleExecutionListMode::All),
+        rule_execution_id: Some(EXECUTION_ID.into()),
+        from: Some("2026-01-01T00:00:00Z".parse().unwrap()),
+        ..Default::default()
+    };
+    client(&server.uri())
+        .account_transfers(&ACCOUNT_ID.into(), &params)
+        .await
+        .unwrap();
+    // The deprecated snake_case parameter is no longer sent.
+    assert!(
+        query_values(&server, 0, "rule_execution_id")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn accounts_stream_stops_on_short_page() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/accounts"))
+        .and(query_param("page", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(envelope(json!({
+            "items": [account_summary("a1"), account_summary("a2")],
+            "pagination": { "page": 1, "pageSize": 2 }
+        }))))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/accounts"))
+        .and(query_param("page", "2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(envelope(json!({
+            "items": [account_summary("a3")],
+            "pagination": { "page": 2, "pageSize": 2 }
+        }))))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let params = ListAccountsParams {
+        page_size: Some(2),
+        ..Default::default()
+    };
+    let all: Vec<_> = client(&server.uri())
+        .accounts_stream(&params)
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 3);
+    assert_eq!(request_count(&server).await, 2);
 }
 
 #[tokio::test]
 async fn accounts_stream_clamps_zero_page_size() {
-    // A page size of 0 would otherwise never satisfy `items < page_size` and
-    // loop forever. The stream must clamp it and terminate; the timeout guards
-    // against a regression by failing instead of hanging.
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/accounts"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(accounts_page(json!([]), 1, 1)))
+        .and(query_param("pageSize", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(page(json!([]), 1, 1, false)))
+        .expect(1)
         .mount(&server)
         .await;
 
-    let client = client(&server.uri());
     let params = ListAccountsParams {
         page_size: Some(0),
         ..Default::default()
     };
-    let collected = tokio::time::timeout(
+    let collected: Vec<_> = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        client.accounts_stream(&params).try_collect::<Vec<_>>(),
+        client(&server.uri())
+            .accounts_stream(&params)
+            .try_collect::<Vec<_>>(),
     )
     .await
-    .expect("stream must terminate when page_size is clamped to >= 1")
+    .expect("stream terminates")
     .unwrap();
     assert!(collected.is_empty());
 }

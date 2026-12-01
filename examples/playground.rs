@@ -1,63 +1,55 @@
-//! Smoke-test playground. Requires a real API key.
-//!
-//! Run with:
+//! Read-only smoke test against the real API. Requires a key with `READ_ACCOUNTS`.
 //!
 //! ```bash
-//! cp .env.example .env  # then edit
+//! cp .env.example .env  # then add SEQUENCE_API_KEY
 //! cargo run --example playground --features env-file
 //! ```
 
-use futures::TryStreamExt;
 use sequence_rs::prelude::*;
-use sequence_rs::{Config, Credentials, ListAccountsParams, Sequence};
 use tracing::info;
 
 #[tokio::main]
 async fn main() -> eyre::Result<()> {
     tracing_subscriber::fmt::init();
 
-    let creds = Credentials::from_env().expect("SEQUENCE_API_KEY missing");
-    // Default config: production base URL, client-side throttling at 100 req/min,
-    // and retries on 429 / 5xx with `Retry-After` honoured.
     let client = Sequence::with_config(
-        creds,
+        Credentials::from_env()?,
         Config {
-            called_reason: Some("playground/smoke-test".to_string()),
+            called_reason: Some("playground/smoke-test".to_owned()),
             ..Default::default()
         },
-    );
+    )?;
 
-    info!("Listing accounts (single page)…");
+    info!("listing accounts (one page)");
     let page = client.accounts(&ListAccountsParams::default()).await?;
     for a in &page.items {
         println!("{}  {}  ({:?})", a.id, a.name, a.account_type);
     }
 
-    info!("Streaming every account across all pages…");
+    info!("streaming every account");
     let all: Vec<_> = client
         .accounts_stream(&ListAccountsParams::default())
         .try_collect()
         .await?;
     println!("{} accounts total", all.len());
 
-    // Fetch the full detail (balance, account numbers) for the first account.
     if let Some(first) = all.first() {
         let full = client.account(&first.id).await?;
         if let Some(balance) = full.balance {
-            println!("balance: {:?} cents", balance.balance_in_cents);
+            println!(
+                "balance: {:?} cents (as of {:?})",
+                balance.balance_in_cents, balance.balance_last_updated_at
+            );
         }
     }
 
-    // Other endpoints — uncomment as you exercise them.
+    // A dry-run transfer moves no money but needs `MANUAL_TRANSFER`:
     //
-    // let rules = client.rules(&Default::default()).await?;
-    // for r in &rules.items { println!("rule {} ({:?})", r.id, r.status); }
-    //
-    // use sequence_rs::model::rule::TriggerRuleRequest;
-    // let resp = client
-    //     .trigger_rule(&rules.items[0].id, &TriggerRuleRequest::default(), None)
-    //     .await?;
-    // println!("triggered execution {}", resp.execution_id);
+    // use sequence_rs::model::transfer::CreateTransferRequest;
+    // let mut req = CreateTransferRequest::new(source_id, destination_id, 100);
+    // req.simulation = Some(true);
+    // let t = client.create_transfer(&req, None).await?;
+    // println!("simulated transfer {} -> {:?}", t.id, t.status);
 
     Ok(())
 }

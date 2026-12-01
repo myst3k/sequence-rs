@@ -1,17 +1,22 @@
 [package]
 name = "sequence-rs-http"
-version = "0.1.0"
-edition = "2021"
 description = "HTTP layer (reqwest wrapper, retries, rate limiting) for the sequence-rs client"
-license = "MIT OR Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
-serde_json = { workspace = true }
+rand = { workspace = true }
 reqwest = { workspace = true, features = ["json", "query", "rustls"] }
-tracing = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["time"] }
-rand = "0.10"
+tracing = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true
