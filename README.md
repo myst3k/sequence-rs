@@ -148,7 +148,9 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 SEQUENCE_SPEC_REQUIRED=1 cargo test --all-features --test spec_conformance
-SEQUENCE_API_KEY=... cargo test --test live -- --ignored --test-threads=1   # real API, read-only
+SEQUENCE_API_KEY=... cargo test --test live -- --ignored --nocapture reads_parse   # real API, read-only
+SEQUENCE_LIVE_SIM_SOURCE=... SEQUENCE_LIVE_SIM_DEST=... SEQUENCE_LIVE_SIM_RULE=... \
+  cargo test --test live -- --ignored --nocapture   # plus dry runs; key needs those permissions
 ```
 
 `spec_conformance` fails when the spec gains an operation, a field the models drop, or an enum
