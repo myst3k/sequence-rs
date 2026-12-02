@@ -3,7 +3,6 @@ name = "sequence-rs"
 description = "Rust client for the Sequence Platform API (https://app.getsequence.io)"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
@@ -17,7 +16,6 @@ members = [
 [workspace.package]
 version = "0.4.0"
 edition = "2024"
-rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/myst3k/sequence-rs"
 
