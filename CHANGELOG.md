@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Each distinct response warning logs at `warn` once per client; repeats log at `debug`. A
+  `DEPRECATION` warning for `APPROVAL_PENDING` rode on every page that contained one.
+
 ## 0.4.0
 
 ### Added

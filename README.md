@@ -90,8 +90,8 @@ Helpers: `wait_for_transfer`, `wait_for_rule_execution`, and (with `webhooks`)
   (`ClientError::Model`) send nothing.
 - **Forward compatibility**: response enums are `#[non_exhaustive]` and map values added later to
   `Unknown` instead of failing the response. Filters reject `Unknown` before sending.
-- **Warnings**: response `warnings` (e.g. `DEPRECATION`) are logged with `tracing::warn!` and the
-  request id.
+- **Warnings**: each distinct response warning (e.g. `DEPRECATION`) is logged once per client
+  with `tracing::warn!` and the request id; repeats go to `debug`. Clones share this.
 - **Rate limiting**: token bucket, default 100 req/min (the per-key server limit), burstable;
   `Config.rate_limit = None` disables it.
 - **Types**: ids are newtypes (`AccountId`, `RuleId`, ...); timestamps are `jiff::Timestamp`,

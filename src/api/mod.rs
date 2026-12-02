@@ -9,14 +9,16 @@ mod transfers;
 #[cfg(feature = "webhooks")]
 mod webhooks;
 
+use std::collections::HashSet;
 use std::fmt::Display;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use sequence_rs_http::{HttpRequest, Method, Query, RetryClass};
-use sequence_rs_model::common::ApiResponse;
+use sequence_rs_model::common::{ApiResponse, ResponseWarning};
 
 use crate::{ClientError, ClientResult, Sequence};
 
@@ -59,7 +61,7 @@ impl Sequence {
         let body = self
             .execute(Method::GET, segments, query, None, RetryClass::Safe, None)
             .await?;
-        unwrap_envelope(&body)
+        unwrap_envelope(&body, &self.warnings)
     }
 
     /// A write the server does not dedupe (`POST /accounts`, `POST /rules`,
@@ -82,7 +84,7 @@ impl Sequence {
                 None,
             )
             .await?;
-        unwrap_envelope(&body)
+        unwrap_envelope(&body, &self.warnings)
     }
 
     /// A write the server dedupes by idempotency key. With `None`, a one-off
@@ -121,20 +123,54 @@ impl Sequence {
                 Some(key),
             )
             .await?;
-        unwrap_envelope(&body)
+        unwrap_envelope(&body, &self.warnings)
     }
 }
 
-/// Parse the success envelope, logging any `warnings` (e.g. `DEPRECATION`).
-pub(crate) fn unwrap_envelope<T: DeserializeOwned>(body: &str) -> ClientResult<T> {
+/// Distinct warnings a client remembers; past this, new ones log at `debug` too.
+const MAX_SEEN_WARNINGS: usize = 64;
+
+/// Response warnings this client (and its clones) already logged at `warn`.
+/// Every response that still contains `APPROVAL_PENDING` carries the same
+/// `DEPRECATION` warning, so without this a single run logs it once per page.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SeenWarnings(Arc<Mutex<HashSet<(String, String)>>>);
+
+impl SeenWarnings {
+    /// True the first time this code and message are seen, while under the cap.
+    fn first_time(&self, warning: &ResponseWarning) -> bool {
+        let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let key = (warning.code.clone(), warning.message.clone());
+        if seen.contains(&key) || seen.len() >= MAX_SEEN_WARNINGS {
+            return false;
+        }
+        seen.insert(key)
+    }
+}
+
+/// Parse the success envelope. Each distinct warning (e.g. `DEPRECATION`)
+/// logs at `warn` once per client; repeats log at `debug`.
+pub(crate) fn unwrap_envelope<T: DeserializeOwned>(
+    body: &str,
+    seen: &SeenWarnings,
+) -> ClientResult<T> {
     let resp: ApiResponse<T> = serde_json::from_str(body)?;
     for warning in &resp.warnings {
-        tracing::warn!(
-            request_id = %resp.request_id,
-            code = %warning.code,
-            message = %warning.message,
-            "sequence api warning"
-        );
+        if seen.first_time(warning) {
+            tracing::warn!(
+                request_id = %resp.request_id,
+                code = %warning.code,
+                message = %warning.message,
+                "sequence api warning"
+            );
+        } else {
+            tracing::debug!(
+                request_id = %resp.request_id,
+                code = %warning.code,
+                message = %warning.message,
+                "sequence api warning (repeat)"
+            );
+        }
     }
     Ok(resp.data)
 }
@@ -241,6 +277,44 @@ mod tests {
     #[test]
     fn envelope_with_warnings_parses() {
         let body = r#"{"data": 5, "requestId": "r", "warnings": [{"code": "DEPRECATION", "message": "m"}]}"#;
-        assert_eq!(unwrap_envelope::<i32>(body).unwrap(), 5);
+        let seen = SeenWarnings::default();
+        assert_eq!(unwrap_envelope::<i32>(body, &seen).unwrap(), 5);
+        assert!(!seen.first_time(&warning("DEPRECATION", "m")));
+    }
+
+    fn warning(code: &str, message: &str) -> ResponseWarning {
+        ResponseWarning {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+
+    #[test]
+    fn each_distinct_warning_is_first_once() {
+        let seen = SeenWarnings::default();
+        assert!(seen.first_time(&warning("DEPRECATION", "a")));
+        assert!(!seen.first_time(&warning("DEPRECATION", "a")));
+        assert!(seen.first_time(&warning("DEPRECATION", "b")));
+        assert!(seen.first_time(&warning("OTHER", "a")));
+    }
+
+    #[test]
+    fn clones_share_seen_warnings() {
+        let client = Sequence::new(crate::Credentials::new("key")).unwrap();
+        let clone = client.clone();
+        assert!(client.warnings.first_time(&warning("DEPRECATION", "a")));
+        assert!(!clone.warnings.first_time(&warning("DEPRECATION", "a")));
+
+        let other = Sequence::new(crate::Credentials::new("key")).unwrap();
+        assert!(other.warnings.first_time(&warning("DEPRECATION", "a")));
+    }
+
+    #[test]
+    fn seen_warnings_stop_growing_at_the_cap() {
+        let seen = SeenWarnings::default();
+        for i in 0..MAX_SEEN_WARNINGS {
+            assert!(seen.first_time(&warning("X", &i.to_string())));
+        }
+        assert!(!seen.first_time(&warning("X", "one more")));
     }
 }
