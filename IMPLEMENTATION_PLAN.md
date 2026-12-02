@@ -26,8 +26,9 @@ the gitignored `docs/`). `tests/spec_conformance.rs` keeps it that way.
 - **Lenient where the spec's examples are.** The examples omit some fields the schemas mark
   required (`canBeDestination`, `oneTimeRecipient`, most of `linkedAccount`, `upToEnabled` in
   rule bodies). Those parse with defaults or as `Option`.
-- **Envelope.** `{ data, requestId, warnings }` is unwrapped in `src/api/mod.rs`; warnings go to
-  `tracing::warn!`. Errors keep status, typed code and `requestId`. `GET /financial-profile` has
+- **Envelope.** `{ data, requestId, warnings }` is unwrapped in `src/api/mod.rs`. Each distinct
+  warning goes to `tracing::warn!` once per client (clones share the record), repeats to
+  `debug`: every response still containing `APPROVAL_PENDING` repeats the same `DEPRECATION`. Errors keep status, typed code and `requestId`. `GET /financial-profile` has
   its own envelope (`status` beside a nullable `data`).
 - **`RuleAction<N>`** is `{ base, kind }`, generic over the account-node type: `AccountNode` in
   responses, `CreateRuleAccountNode` (no `name`) in create/update bodies. Serialization is

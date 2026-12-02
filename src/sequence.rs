@@ -2,16 +2,19 @@ use secrecy::ExposeSecret;
 use sequence_rs_http::{Headers, HttpClient};
 use url::Url;
 
+use crate::api::SeenWarnings;
 use crate::{ClientError, ClientResult, Config, Credentials};
 
 /// Client for the Sequence Platform API. Cheap to clone; clones share the
-/// connection pool and the rate-limit bucket.
+/// connection pool, the rate-limit bucket and which response warnings were
+/// already logged.
 #[derive(Clone, Debug)]
 pub struct Sequence {
     pub(crate) config: Config,
     pub(crate) creds: Credentials,
     pub(crate) http: HttpClient,
     pub(crate) base_url: Url,
+    pub(crate) warnings: SeenWarnings,
 }
 
 impl Sequence {
@@ -53,6 +56,7 @@ impl Sequence {
             creds,
             http,
             base_url,
+            warnings: SeenWarnings::default(),
         })
     }
 
