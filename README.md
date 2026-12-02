@@ -17,7 +17,7 @@ sequence-rs = { git = "https://github.com/myst3k/sequence-rs" }
 # sequence-rs = { git = "https://github.com/myst3k/sequence-rs", features = ["webhooks"] }
 ```
 
-Rust 1.89+ (edition 2024) and a Tokio runtime.
+Current stable Rust (edition 2024) and a Tokio runtime.
 
 ## Quick start
 
