@@ -1,7 +1,5 @@
 # sequence-rs
 
-[![CI](https://github.com/myst3k/sequence-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/myst3k/sequence-rs/actions/workflows/ci.yml)
-
 Rust client for the [Sequence Platform API](https://app.getsequence.io/api/platform/): every
 operation in the spec, typed models, webhook verification, auto-pagination, polling, retries
 that respect what the server dedupes, and client-side rate limiting.

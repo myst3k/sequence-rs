@@ -1,9 +1,12 @@
-# Runs on the Forgejo pull mirror (git.wickedpath.com/myst3k/sequence-rs); GitHub stays the primary.
+# Runs on Forgejo (git.wickedpath.com/myst3k/sequence-rs), the primary; GitHub is the public copy.
 name: CI
 
 on:
-  # The mirror copies branches, not pull requests, so every branch push is checked.
   push:
+    branches: [main]
+  # Renovate merges its own PRs once this passes.
+  pull_request:
+    branches: [main]
   schedule:
     # Weekly: catch Sequence spec changes even without a push.
     - cron: "0 9 * * 1"
@@ -41,9 +44,9 @@ jobs:
           RUSTDOCFLAGS: -D warnings
 
   spec-drift:
-    # After check, so the two never write the shared target dir at once; alone on the weekly run.
+    # Not on pushes or PRs: a change at Sequence must not block ours.
     needs: check
-    if: always() && needs.check.result != 'failure' && needs.check.result != 'cancelled'
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && needs.check.result != 'failure' && needs.check.result != 'cancelled'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
